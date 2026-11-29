@@ -100,13 +100,17 @@ def refresh_access_token(request: Request, response: Response, db: Session):
     return _user_response(user)
 
 
-def logout_user(request: Request, response: Response, db: Session, user_id: int):
+def logout_user(request: Request, response: Response, db: Session):
     token = request.cookies.get(settings.REFRESH_TOKEN_COOKIE_NAME)
-    if token:
+    stored_token = get_refresh_token(db, token) if token else None
+
+    if stored_token and not stored_token.revoked:
         revoke_refresh_token(db, token)
+        logger.info(f"User {stored_token.user_id} logged out.")
+    else:
+        logger.info("Logout without an active refresh token, clearing auth cookies only.")
 
     clear_auth_cookies(response)
-    logger.info(f"User {user_id} logged out.")
 
 
 def revoke_all_user_sessions(db: Session, user_id: int) -> None:
