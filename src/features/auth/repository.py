@@ -25,6 +25,7 @@ def revoke_refresh_token(db: Session, token: str) -> None:
     refresh_token = get_refresh_token(db, token)
     if refresh_token:
         refresh_token.revoked = True
+        refresh_token.revoked_at = datetime.now()
         db.commit()
 
 
