@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from fastapi import HTTPException
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -8,9 +10,34 @@ from src.constants import CACHE_TIME, POPULAR_CRYPTO_ASSETS
 from src.providers.coingecko.client import CoinGeckoClient
 from src.providers.coingecko.exceptions import CoinGeckoError
 from src.features.crypto import repository as r
-from src.db.models import CryptoAsset
-from src.features.crypto import schemas as sch
+from src.db.models import CryptoAsset, FearAndGreedIndex
+from src.features.crypto import schemas as sch, utils
 from src.core.logger import logger
+from src.db.models import User
+
+
+
+async def update_fear_and_greed_index(coingecko: CoinGeckoClient, db: Session, principal="System"):
+    """
+    Fetch Fear and Greed Index data from Coingecko and update database.
+    
+    Later this function is used with cron job to update assets prices etc regulary.
+    """
+    try:
+        global_data = await coingecko.get_fear_and_greed_index()
+        index = global_data.fear_and_greed_index
+        created_at = datetime.fromtimestamp(global_data.updated_at, tz=timezone.utc).replace(tzinfo=None)
+        fetched_data = FearAndGreedIndex(
+            created_at=created_at,
+            value=index.value,
+            sentiment=index.sentiment,
+            created_by=principal
+        )
+        saved = r.save_fear_and_greed_index(db, fetched_data)
+        logger.info("SUCCESS: Fear and Greed Index refresh")
+        return saved
+    except CoinGeckoError as e:
+        raise HTTPException(status_code=502, detail="Unable to fetch Fear and Greed index from CoinGecko") from e
 
 
 async def fetch_and_save_assets(coingecko: CoinGeckoClient, db: Session, assets: list[str]) -> list[CryptoAsset]:
@@ -36,31 +63,66 @@ async def fetch_and_save_assets(coingecko: CoinGeckoClient, db: Session, assets:
                 image_thumb=asset.image.thumb,
                 image_small=asset.image.small,
                 market_cap_rank=int(asset.market_cap_rank) or 0,
-                updated_at=asset.last_updated
+                updated_at=utils.to_utc_naive(asset.last_updated),
             )
             fetched_coin = r.save_asset_info(db, fetched_coin)
             fetched_assets.append(fetched_coin)
-        logger.info(f"Fetched total {len(fetched_assets)} assets from CoinGecko.")
+        logger.info(f"Fetched and updated total {len(fetched_assets)} assets from CoinGecko.")
         return fetched_assets
     except CoinGeckoError as e:
         raise HTTPException(status_code=502, detail="Unable to fetch crypto prices") from e
-    
 
 
 def get_popular_assets(db: Session) -> sch.PopularAssetsResponseSchema:
     """Fetch popular crypto assets from database."""
     raw_assets = r.get_crypto_assets(db, POPULAR_CRYPTO_ASSETS)
-    serialized_assets = [sch.PopularAssetSchema.model_validate(asset) for asset in raw_assets]
-    return sch.PopularAssetsResponseSchema(assets=serialized_assets)
+    return utils.serialize_popular_assets_response(raw_assets)
 
 
-async def refresh_asset_info_manually(ck_client: CoinGeckoClient, db: Session, redis: Redis):
+def get_fear_and_greed_index_data(db: Session) -> sch.FearAndGreedIndexRespone:
+    return sch.FearAndGreedIndexRespone.model_validate(r.get_latest_fear_and_greed_data(db))
+
+
+async def refresh_fear_and_greed_index_manually(
+    ck_client: CoinGeckoClient, db: Session, redis: Redis, user: User
+) -> sch.FearAndGreedIndexRespone:
+    """Refresh Fear and Greed Index from CoinGecko, at most once per cooldown period."""
+
+    cooldown_minutes = CACHE_TIME["CG_fear_and_greed_index_refresh"]
+    cooldown_key = r.FEAR_AND_GREED_REFRESH_COOLDOWN_KEY
+    try:
+        acquired = await r.acquire_refresh_cooldown(redis, cooldown_key, cooldown_minutes * 60)
+        if not acquired:
+            retry_after = await r.get_refresh_cooldown_ttl(redis, cooldown_key)
+            raise WNCHTTPException(
+                status_code=429,
+                detail=f"Fear and Greed Index can be refreshed once every {cooldown_minutes} minutes",
+                notification_code="FEAR_AND_GREED_INDEX_REFRESH_LIMITED",
+                headers={"Retry-After": str(max(retry_after, 1))},
+            )
+    except RedisError as e:
+        logger.error(f"Redis unavailable while checking refresh cooldown: {e}")
+        raise HTTPException(status_code=503, detail="Refresh is temporarily unavailable") from e
+
+    refreshed = False
+    try:
+        response = await update_fear_and_greed_index(ck_client, db, str(user))
+        refreshed = True
+        return sch.FearAndGreedIndexRespone.model_validate(response)
+    finally:
+        if not refreshed:
+            await _release_refresh_cooldown_safely(redis, cooldown_key)
+
+
+
+async def refresh_asset_info_manually(ck_client: CoinGeckoClient, db: Session, redis: Redis) -> sch.PopularAssetsResponseSchema:
     """Refresh popular assets from CoinGecko, at most once per cooldown period."""
     cooldown_minutes = CACHE_TIME["CG_popular_asset_refresh"]
+    cooldown_key = r.POPULAR_ASSETS_REFRESH_COOLDOWN_KEY
     try:
-        acquired = await r.acquire_refresh_cooldown(redis, cooldown_minutes * 60)
+        acquired = await r.acquire_refresh_cooldown(redis, cooldown_key, cooldown_minutes * 60)
         if not acquired:
-            retry_after = await r.get_refresh_cooldown_ttl(redis)
+            retry_after = await r.get_refresh_cooldown_ttl(redis, cooldown_key)
             raise WNCHTTPException(
                 status_code=429,
                 detail=f"Popular assets can be refreshed once every {cooldown_minutes} minutes",
@@ -73,16 +135,17 @@ async def refresh_asset_info_manually(ck_client: CoinGeckoClient, db: Session, r
 
     refreshed = False
     try:
-        await fetch_and_save_assets(ck_client, db, POPULAR_CRYPTO_ASSETS)
+        refreshed_assets = await fetch_and_save_assets(ck_client, db, POPULAR_CRYPTO_ASSETS)
         refreshed = True
+        return utils.serialize_popular_assets_response(refreshed_assets)
     finally:
         if not refreshed:
-            await _release_refresh_cooldown_safely(redis)
+            await _release_refresh_cooldown_safely(redis, cooldown_key)
 
 
-async def _release_refresh_cooldown_safely(redis: Redis) -> None:
+async def _release_refresh_cooldown_safely(redis: Redis, key: str) -> None:
     """Allow a retry after a failed refresh; never mask the original error."""
     try:
-        await r.release_refresh_cooldown(redis)
+        await r.release_refresh_cooldown(redis, key)
     except RedisError as e:
         logger.error(f"Could not release refresh cooldown: {e}")
