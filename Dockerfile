@@ -11,6 +11,8 @@ RUN adduser --disabled-password --gecos "" --uid 1000 appuser
 COPY pyproject.toml .
 RUN pip install --no-cache-dir .
 
+COPY alembic.ini .
+COPY alembic ./alembic
 COPY src ./src
 RUN chown -R appuser:appuser /app
 
