@@ -3,8 +3,6 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy.orm import Session
 
-from src.features.auth.dependencies import get_current_user
-from src.db.models import User
 from src.db.database import get_db
 from src.features.auth import service
 from src.features.auth.schemas import LoginRequestSchema, RegisterRequestSchema
@@ -44,7 +42,6 @@ async def refresh(
 async def logout(
     request: Request,
     response: Response,
-    current_user: Annotated[User, Depends(get_current_user)],
     db: Annotated[Session, Depends(get_db)],
 ) -> None:
-    service.logout_user(request, response, db, current_user.id)
+    service.logout_user(request, response, db)

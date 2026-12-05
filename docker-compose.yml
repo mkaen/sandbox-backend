@@ -28,7 +28,7 @@ services:
         condition: service_healthy
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     container_name: sandbox-backend-dev-redis
     ports:
       # Exposed on localhost only, so you can also run uvicorn on the host (REDIS_URL=redis://localhost:6379/0).
@@ -57,6 +57,24 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+
+  scheduler:
+    build: .
+    container_name: sandbox-backend-dev-scheduler
+    labels:
+      logging.service: sandbox-backend-scheduler
+    env_file:
+      - .env
+    environment:
+      ENVIRONMENT: development
+      REDIS_URL: redis://redis:6379/0
+    command: python -m src.scheduler.main
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+      redis:
+        condition: service_healthy
 
 volumes:
   postgres_data:

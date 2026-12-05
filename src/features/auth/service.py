@@ -59,7 +59,7 @@ def register_user(registration_data: RegisterRequestSchema, response: Response, 
 
 
 def authenticate_user(data: LoginRequestSchema, response: Response, db: Session):
-    logger.info("Authenticate user")
+    logger.debug("Authenticate user")
     user = get_user_by_email(db, data.email)
 
     if not user or not user.is_active:
@@ -71,7 +71,7 @@ def authenticate_user(data: LoginRequestSchema, response: Response, db: Session)
         raise HTTPNotificationExc(status_code=401, detail="Failed to log in", notification_code="LOGIN_FAILED")
 
     _issue_auth_tokens(response, db, user.id)
-    logger.info(f"User {user} login successed")
+    logger.info(f"Login SUCCESS: {user}")
 
     return _user_response(user)
 
@@ -100,13 +100,17 @@ def refresh_access_token(request: Request, response: Response, db: Session):
     return _user_response(user)
 
 
-def logout_user(request: Request, response: Response, db: Session, user_id: int):
+def logout_user(request: Request, response: Response, db: Session):
     token = request.cookies.get(settings.REFRESH_TOKEN_COOKIE_NAME)
-    if token:
+    stored_token = get_refresh_token(db, token) if token else None
+
+    if stored_token and not stored_token.revoked:
         revoke_refresh_token(db, token)
+        logger.info(f"User {stored_token.user_id} logged out.")
+    else:
+        logger.info("Logout without an active refresh token, clearing auth cookies only.")
 
     clear_auth_cookies(response)
-    logger.info(f"User {user_id} logged out.")
 
 
 def revoke_all_user_sessions(db: Session, user_id: int) -> None:
