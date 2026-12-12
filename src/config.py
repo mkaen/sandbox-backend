@@ -1,7 +1,9 @@
+import json
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # Host-mapped local Compose Postgres → service DNS inside the compose network.
 _LOCAL_DB_HOSTS = ("127.0.0.1:5433", "localhost:5433", "[::1]:5433")
@@ -23,7 +25,7 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = "development"
     DATABASE_URL: str
     SECRET_KEY: str
-    CORS_ORIGINS: list[str] = ["http://localhost:8080"]
+    CORS_ORIGINS: Annotated[list[str], NoDecode] = ["http://localhost:8080"]
     R2_WORKER_URL: str
     R2_UPLOAD_KEY: str
     CG_BASE_URL: str | None = None
@@ -44,7 +46,7 @@ class Settings(BaseSettings):
     LOG_JSON: bool = True
     TIMEZONE: str = "Europe/Tallinn"
     SCHEDULER_ENABLED: bool = True
-    CRON_POPULAR_ASSETS: str = "1 2,6,10,14,18,22 * * *?"
+    CRON_POPULAR_ASSETS: str = "1 2,6,10,14,18,22 * * *"
     CRON_FEAR_AND_GREED: str = "0 0,12 * * *"
 
     @field_validator("DATABASE_URL")
@@ -66,7 +68,13 @@ class Settings(BaseSettings):
     @classmethod
     def parse_cors_origins(cls, value):
         if isinstance(value, str):
-            return [origin.strip() for origin in value.split(",") if origin.strip()]
+            stripped = value.strip()
+            if stripped.startswith("["):
+                try:
+                    return json.loads(stripped)
+                except json.JSONDecodeError as exc:
+                    raise ValueError("CORS_ORIGINS must be a JSON array or a comma-separated list") from exc
+            return [origin.strip() for origin in stripped.split(",") if origin.strip()]
         return value
 
 
