@@ -12,7 +12,7 @@ from src.features.auth import utils as auth_utils, service as auth_service
 from src.features.users import repository
 from src.features.users.schemas import PaginatedFilteredUsersRequestSchema, PaginatedFilteredUsersResponseSchema, UserResponseSchema, UserSetIsArchivedResponseSchema, UserUpdatedDataRequestSchema
 from src.features.r2 import service as r2_service
-from src.features.users.utils import handle_role_change_permission
+from src.features.users.utils import handle_role_change_permission, has_password_change_required
 
 
 def _get_active_user(db: Session, user_id: int) -> User:
@@ -105,29 +105,27 @@ def _validate_and_update_user_values(user: User, data: UserUpdatedDataRequestSch
     if data.phone and data.phone != user.phone:
         user.phone = data.phone
         changed_data.append("Phone number")
-    user, is_password_changed = _update_user_password(user, data, is_self, current_user_id)
-    if is_password_changed:
-        changed_data.append(is_password_changed) 
+    if has_password_change_required(data):
+        user = _update_user_password(user, data, is_self, current_user_id)
+        changed_data.append("Password")
     return user, changed_data
 
 
 def _update_user_password(user: User, data: UserUpdatedDataRequestSchema, is_self: bool, current_user_id: int):
-    changed_data = []
-    if all([data.old_password, data.new_password]):
-        if not is_self:
-            raise HTTPException(
+    """Validate user and it's current password before update user password."""
+    if not is_self:
+        raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"User {current_user_id} cannot change user {user.id} password",
         )
-        if not auth_utils.verify_password(data.old_password, user.password):
-            raise HTTPException(
-                status_code=400,
-                detail="Client's entered old password does not match, cannot change password.",
-            )
-        user.password = auth_utils.hash_password(data.new_password)
-        logger.info("User %s password is updated", user.id)
-        changed_data.append("Password")
-    return user, changed_data
+    if not auth_utils.verify_password(data.old_password, user.password):
+        raise HTTPException(
+            status_code=400,
+            detail="Client's entered old password does not match, cannot change password.",
+        )
+    user.password = auth_utils.hash_password(data.new_password)
+    logger.info("User %s password is updated", user)
+    return user
 
 
 def get_profile_image_by_id(user_id: int, db: Session) -> tuple[bytes, str]:
